@@ -49,7 +49,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: 3.50.3
-          cache: true
+          cache: false
       - uses: actions/cache@v4
         with:
           path: ~/.pub-cache
@@ -79,7 +79,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: 3.50.3
-          cache: true
+          cache: false
       - name: Install the project Android SDK components
         shell: bash
         run: |
@@ -208,7 +208,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: 3.50.3
-          cache: true
+          cache: false
       - uses: actions/cache@v4
         with:
           path: ~/.pub-cache
