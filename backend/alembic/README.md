@@ -1,0 +1,1 @@
+Alembic revisions track central PostgreSQL schema evolution. The initial revision creates the server schema for a fresh database. Do not run downgrade against a database containing user data; back it up first.

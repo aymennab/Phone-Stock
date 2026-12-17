@@ -1,0 +1,47 @@
+# Flutter/Dart
+.dart_tool/
+.packages
+.flutter-plugins
+.flutter-plugins-dependencies
+.pub-cache/
+.pub/
+build/
+coverage/
+*.log
+
+# IDE
+.idea/
+*.iml
+.vscode/
+__pycache__/
+.DS_Store
+**/xcuserdata/
+*.xcuserstate
+*.py[cod]
+.mcp.json
+
+# Environment/secrets
+.env
+.env.*
+!.env.example
+!backend/.env.example
+backend/data/
+supabase/.temp/
+*.sqlite
+*.sqlite3
+*.db
+*.jks
+*.keystore
+*.p12
+*.mobileprovision
+key.properties
+releases/
+
+# Platform generated
+android/.gradle/
+android/local.properties
+ios/Pods/
+ios/.symlinks/
+ios/Flutter/ephemeral/
+ios/Flutter/Generated.xcconfig
+ios/Flutter/flutter_export_environment.sh

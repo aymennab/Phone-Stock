@@ -1,0 +1,48 @@
+name: PhoneStock backend tests
+
+on:
+  push:
+    paths:
+      - 'backend/**'
+      - '.github/workflows/backend-tests.yml'
+  pull_request:
+    paths:
+      - 'backend/**'
+      - '.github/workflows/backend-tests.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-tests-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  backend-tests:
+    name: Python backend tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: backend/requirements-dev.txt
+      - name: Install backend test dependencies
+        run: python -m pip install -r backend/requirements-dev.txt
+      - name: Compile backend modules
+        run: python -m compileall -q backend
+      - name: Run backend tests
+        shell: bash
+        run: set -o pipefail && python -m pytest -q backend/tests --junitxml=backend-test-results.xml 2>&1 | tee backend-tests.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: phonestock-backend-tests-${{ github.run_number }}
+          path: |
+            backend-test-results.xml
+            backend-tests.log
+          if-no-files-found: warn
+          retention-days: 30

@@ -1,0 +1,408 @@
+name: PhoneStock mobile builds
+
+on:
+  push:
+    paths:
+      - 'lib/**'
+      - 'test/**'
+      - 'android/**'
+      - 'ios/**'
+      - 'pubspec.yaml'
+      - 'pubspec.lock'
+      - 'analysis_options.yaml'
+      - '.github/workflows/mobile-build.yml'
+  pull_request:
+    paths:
+      - 'lib/**'
+      - 'test/**'
+      - 'android/**'
+      - 'ios/**'
+      - 'pubspec.yaml'
+      - 'pubspec.lock'
+      - 'analysis_options.yaml'
+      - '.github/workflows/mobile-build.yml'
+  workflow_dispatch:
+    inputs:
+      signed_ios:
+        description: Export a signed App Store IPA (requires Apple signing secrets)
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  FLUTTER_VERSION: 3.50.3
+
+jobs:
+  flutter-checks:
+    name: Flutter analysis and tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.50.3
+          cache: true
+      - uses: actions/cache@v4
+        with:
+          path: ~/.pub-cache
+          key: ${{ runner.os }}-pub-${{ hashFiles('pubspec.lock') }}
+          restore-keys: ${{ runner.os }}-pub-
+      - name: Resolve Flutter dependencies
+        run: flutter pub get
+      - name: Analyze Dart code
+        run: flutter analyze
+      - name: Run Flutter tests
+        run: flutter test --reporter expanded
+
+  android:
+    name: Android APK and AAB
+    needs: flutter-checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+          cache-dependency-path: android/gradle/wrapper/gradle-wrapper.properties
+      - uses: android-actions/setup-android@v3
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.50.3
+          cache: true
+      - name: Install the project Android SDK components
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +o pipefail
+          yes | sdkmanager --licenses >/dev/null
+          set -o pipefail
+          sdkmanager --install \
+            'platform-tools' \
+            'platforms;android-36' \
+            'build-tools;36.0.0' \
+            'ndk;28.2.13676358'
+          printf 'flutter.sdk=%s\nsdk.dir=%s\n' "$FLUTTER_ROOT" "$ANDROID_HOME" > android/local.properties
+          flutter doctor -v
+      - name: Configure optional Android upload-key signing
+        id: android-signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          values=("$ANDROID_KEYSTORE_BASE64" "$ANDROID_KEYSTORE_PASSWORD" "$ANDROID_KEY_ALIAS" "$ANDROID_KEY_PASSWORD")
+          present=0
+          for value in "${values[@]}"; do [[ -n "$value" ]] && ((present+=1)) || true; done
+          if (( present == 0 )); then
+            echo 'Android upload signing secrets are absent; release APK/AAB will be unsigned.'
+            echo 'configured=false' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if (( present != 4 )); then
+            echo 'Configure all four Android signing secrets or leave all four empty.'
+            exit 1
+          fi
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/upload-keystore.jks
+          chmod 600 android/upload-keystore.jks
+          {
+            printf 'storePassword=%s\n' "$ANDROID_KEYSTORE_PASSWORD"
+            printf 'keyPassword=%s\n' "$ANDROID_KEY_PASSWORD"
+            printf 'keyAlias=%s\n' "$ANDROID_KEY_ALIAS"
+            printf 'storeFile=../upload-keystore.jks\n'
+          } > android/key.properties
+          chmod 600 android/key.properties
+          echo 'configured=true' >> "$GITHUB_OUTPUT"
+      - name: Build Android debug APK
+        shell: bash
+        run: |
+          set -o pipefail
+          build_number=$((GITHUB_RUN_NUMBER + 10000))
+          flutter build apk --debug --build-name=1.0.0 --build-number="$build_number" --verbose 2>&1 | tee android-debug-build.log
+      - name: Sign test APK with configured upload key when available
+        if: steps.android-signing.outputs.configured == 'true'
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          apksigner="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          "$apksigner" sign \
+            --ks android/upload-keystore.jks \
+            --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
+            --key-pass env:ANDROID_KEY_PASSWORD \
+            --out build/app/outputs/flutter-apk/PhoneStock-debug.apk \
+            build/app/outputs/flutter-apk/app-debug.apk
+      - name: Build Android release APK
+        shell: bash
+        run: |
+          set -o pipefail
+          build_number=$((GITHUB_RUN_NUMBER + 10000))
+          flutter build apk --release --build-name=1.0.0 --build-number="$build_number" --verbose 2>&1 | tee android-release-apk-build.log
+      - name: Build Android release App Bundle
+        shell: bash
+        run: |
+          set -o pipefail
+          build_number=$((GITHUB_RUN_NUMBER + 10000))
+          flutter build appbundle --release --build-name=1.0.0 --build-number="$build_number" --verbose 2>&1 | tee android-release-aab-build.log
+      - name: Stage and describe Android outputs
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          out=build/phonestock-test-release/android
+          mkdir -p "$out"
+          [[ ! -f build/app/outputs/flutter-apk/PhoneStock-debug.apk ]] || cp build/app/outputs/flutter-apk/PhoneStock-debug.apk "$out/PhoneStock-debug.apk"
+          [[ ! -f build/app/outputs/flutter-apk/app-debug.apk ]] || { [[ -f "$out/PhoneStock-debug.apk" ]] || cp build/app/outputs/flutter-apk/app-debug.apk "$out/PhoneStock-debug.apk"; }
+          [[ ! -f build/app/outputs/flutter-apk/app-release.apk ]] || cp build/app/outputs/flutter-apk/app-release.apk "$out/PhoneStock-release.apk"
+          [[ ! -f build/app/outputs/bundle/release/app-release.aab ]] || cp build/app/outputs/bundle/release/app-release.aab "$out/PhoneStock-release.aab"
+          if [[ -f android/key.properties ]]; then
+            signing='Release APK/AAB: signed with configured Android upload key. Debug APK is re-signed with the same key.'
+          else
+            signing='Release APK/AAB: unsigned (no upload key configured). Debug APK: signed by the ephemeral GitHub runner debug key; may not update an existing installation.'
+          fi
+          {
+            echo 'PhoneStock Android CI outputs'
+            echo "Application ID: com.phonestock.phonestock"
+            echo "Build number: $((GITHUB_RUN_NUMBER + 10000))"
+            echo "$signing"
+            echo 'An APK can update an existing installation only when its signing certificate matches and its version code is higher. Back up app data before testing.'
+            echo 'AAB files are for Google Play upload and are not directly installable.'
+          } > "$out/BUILD-INFO.txt"
+          (cd "$out" && sha256sum * > SHA256SUMS.txt) || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: phonestock-android-builds-${{ github.run_number }}
+          path: |
+            build/phonestock-test-release/android/
+            android-debug-build.log
+            android-release-apk-build.log
+            android-release-aab-build.log
+          if-no-files-found: warn
+          retention-days: 30
+
+  ios-unsigned:
+    name: iOS unsigned validation (macOS)
+    needs: flutter-checks
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.50.3
+          cache: true
+      - uses: actions/cache@v4
+        with:
+          path: ~/.pub-cache
+          key: ${{ runner.os }}-pub-${{ hashFiles('pubspec.lock') }}
+          restore-keys: ${{ runner.os }}-pub-
+      - name: Record Xcode toolchain
+        run: |
+          xcode-select -p
+          xcodebuild -version
+      - name: Resolve Flutter and iOS dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          flutter pub get
+          if [[ -f ios/Podfile ]]; then
+            if ! command -v pod >/dev/null 2>&1; then brew install cocoapods; fi
+            (cd ios && pod install --deployment) 2>&1 | tee ios-dependency-resolution.log
+          else
+            echo 'No ios/Podfile is present; resolve Flutter plugins via Swift Package Manager.'
+            xcodebuild -resolvePackageDependencies -project ios/Runner.xcodeproj -scheme Runner 2>&1 | tee ios-dependency-resolution.log
+          fi
+      - name: Validate iOS identifier and deployment target
+        run: |
+          plutil -lint ios/Runner/Info.plist ios/Runner.xcodeproj/project.pbxproj
+          python3 - <<'PY'
+          from pathlib import Path
+          project = Path('ios/Runner.xcodeproj/project.pbxproj').read_text()
+          expected = 'PRODUCT_BUNDLE_IDENTIFIER = com.phonestock.phonestock;'
+          if project.count(expected) < 3:
+              raise SystemExit('PhoneStock bundle identifier is missing from one or more app build configurations')
+          if 'IPHONEOS_DEPLOYMENT_TARGET = 15.0;' not in project:
+              raise SystemExit('Expected iOS deployment target 15.0 was not found')
+          print('Bundle identifier: com.phonestock.phonestock')
+          print('Minimum deployment target: iOS 15.0')
+          PY
+          xcodebuild -list -project ios/Runner.xcodeproj
+      - name: Build unsigned iOS device app
+        shell: bash
+        run: |
+          set -o pipefail
+          build_number=$((GITHUB_RUN_NUMBER + 10000))
+          flutter build ios --release --no-codesign --build-name=1.0.0 --build-number="$build_number" --verbose 2>&1 | tee ios-unsigned-build.log
+      - name: Add unsigned artifact notice
+        if: always()
+        run: |
+          mkdir -p build/phonestock-ios-unsigned
+          printf '%s\n' 'Validation only: this Runner.app is unsigned and cannot be installed on a physical iPhone. Use the signed IPA workflow and TestFlight.' > build/phonestock-ios-unsigned/BUILD-INFO.txt
+          [[ ! -d build/ios/iphoneos/Runner.app ]] || ditto build/ios/iphoneos/Runner.app build/phonestock-ios-unsigned/Runner.app
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: phonestock-ios-unsigned-validation-${{ github.run_number }}
+          path: |
+            build/phonestock-ios-unsigned/
+            ios-dependency-resolution.log
+            ios-unsigned-build.log
+          if-no-files-found: warn
+          retention-days: 30
+
+  ios-signed:
+    name: Signed iOS App Store IPA (manual)
+    needs: flutter-checks
+    if: github.event_name == 'workflow_dispatch' && inputs.signed_ios
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.50.3
+          cache: true
+      - name: Validate signing secrets
+        env:
+          APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_PROVISIONING_PROFILE_BASE64: ${{ secrets.APPLE_PROVISIONING_PROFILE_BASE64 }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          IOS_PROFILE_NAME: ${{ secrets.IOS_PROFILE_NAME }}
+        run: |
+          test -n "$APPLE_CERTIFICATE_BASE64" || { echo 'Missing APPLE_CERTIFICATE_BASE64'; exit 1; }
+          test -n "$APPLE_CERTIFICATE_PASSWORD" || { echo 'Missing APPLE_CERTIFICATE_PASSWORD'; exit 1; }
+          test -n "$APPLE_PROVISIONING_PROFILE_BASE64" || { echo 'Missing APPLE_PROVISIONING_PROFILE_BASE64'; exit 1; }
+          test -n "$APPLE_TEAM_ID" || { echo 'Missing APPLE_TEAM_ID'; exit 1; }
+          test -n "$IOS_PROFILE_NAME" || { echo 'Missing IOS_PROFILE_NAME'; exit 1; }
+          [[ "$APPLE_TEAM_ID" =~ ^[A-Z0-9]{10}$ ]] || { echo 'APPLE_TEAM_ID must be the 10-character Apple Team ID'; exit 1; }
+          [[ "$IOS_PROFILE_NAME" =~ ^[A-Za-z0-9_.\ \(\)-]+$ ]] || { echo 'IOS_PROFILE_NAME contains unsupported characters'; exit 1; }
+      - uses: Apple-Actions/import-codesign-certs@v3
+        name: Import Apple distribution certificate
+        with:
+          p12-file-base64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          p12-password: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      - name: Install and verify App Store provisioning profile
+        env:
+          PROFILE_BASE64: ${{ secrets.APPLE_PROVISIONING_PROFILE_BASE64 }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          IOS_PROFILE_NAME: ${{ secrets.IOS_PROFILE_NAME }}
+        run: |
+          set -euo pipefail
+          profile_dir="$HOME/Library/MobileDevice/Provisioning Profiles"
+          mkdir -p "$profile_dir"
+          profile="$RUNNER_TEMP/PhoneStock.mobileprovision"
+          printf '%s' "$PROFILE_BASE64" | base64 --decode > "$profile"
+          security cms -D -i "$profile" > "$RUNNER_TEMP/profile.plist"
+          profile_uuid=$(/usr/libexec/PlistBuddy -c 'Print UUID' "$RUNNER_TEMP/profile.plist")
+          profile_name=$(/usr/libexec/PlistBuddy -c 'Print Name' "$RUNNER_TEMP/profile.plist")
+          profile_team=$(/usr/libexec/PlistBuddy -c 'Print :TeamIdentifier:0' "$RUNNER_TEMP/profile.plist")
+          profile_app_id=$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:application-identifier' "$RUNNER_TEMP/profile.plist")
+          [[ "$profile_name" == "$IOS_PROFILE_NAME" ]] || { echo 'Provisioning profile name does not match IOS_PROFILE_NAME'; exit 1; }
+          [[ "$profile_team" == "$APPLE_TEAM_ID" ]] || { echo 'Provisioning profile belongs to a different Apple Team'; exit 1; }
+          [[ "$profile_app_id" == *'.com.phonestock.phonestock' ]] || { echo 'Provisioning profile does not match the PhoneStock bundle identifier'; exit 1; }
+          if /usr/libexec/PlistBuddy -c 'Print :ProvisionedDevices' "$RUNNER_TEMP/profile.plist" >/dev/null 2>&1; then
+            echo 'An App Store distribution profile is required; development/ad-hoc profiles are not supported.'
+            exit 1
+          fi
+          cp "$profile" "$profile_dir/$profile_uuid.mobileprovision"
+      - name: Configure manual Xcode signing for this CI run
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          IOS_PROFILE_NAME: ${{ secrets.IOS_PROFILE_NAME }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          project = Path('ios/Runner.xcodeproj/project.pbxproj')
+          text = project.read_text()
+          blocks = text.split('\t\t};')
+          updated = []
+          configured = 0
+          for block in blocks:
+              if 'PRODUCT_BUNDLE_IDENTIFIER = com.phonestock.phonestock;' not in block:
+                  updated.append(block)
+                  continue
+                if 'buildSettings = {\n' not in block:
+                  raise SystemExit('Unexpected Runner Xcode signing configuration')
+                if re.search(r'CODE_SIGN_STYLE\s*=\s*[^;]+;', block):
+                  block = re.sub(r'CODE_SIGN_STYLE\s*=\s*[^;]+;', 'CODE_SIGN_STYLE = Manual;', block, count=1)
+                else:
+                  block = block.replace('buildSettings = {\n', 'buildSettings = {\n\t\t\t\tCODE_SIGN_STYLE = Manual;\n', 1)
+              signing = (
+                  f'\t\t\t\tDEVELOPMENT_TEAM = {os.environ["APPLE_TEAM_ID"]};\n'
+                  '\t\t\t\tCODE_SIGN_IDENTITY = "Apple Distribution";\n'
+                  f'\t\t\t\tPROVISIONING_PROFILE_SPECIFIER = "{os.environ["IOS_PROFILE_NAME"]}";\n'
+              )
+              block = block.replace('buildSettings = {\n', 'buildSettings = {\n' + signing, 1)
+              configured += 1
+              updated.append(block)
+          if configured != 3:
+              raise SystemExit(f'Expected 3 Runner app signing configurations, found {configured}')
+          project.write_text('\t\t};'.join(updated))
+          PY
+      - name: Resolve signed iOS dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          flutter pub get
+          if [[ -f ios/Podfile ]]; then
+            if ! command -v pod >/dev/null 2>&1; then brew install cocoapods; fi
+            (cd ios && pod install --deployment) 2>&1 | tee ios-dependency-resolution.log
+          else
+            xcodebuild -resolvePackageDependencies -project ios/Runner.xcodeproj -scheme Runner 2>&1 | tee ios-dependency-resolution.log
+          fi
+      - name: Export signed App Store IPA
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          IOS_PROFILE_NAME: ${{ secrets.IOS_PROFILE_NAME }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          build_number=$((GITHUB_RUN_NUMBER + 10000))
+          python3 - <<'PY'
+          import os
+          import plistlib
+          settings = {
+              'method': 'app-store-connect',
+              'destination': 'export',
+              'signingStyle': 'manual',
+              'teamID': os.environ['APPLE_TEAM_ID'],
+              'provisioningProfiles': {'com.phonestock.phonestock': os.environ['IOS_PROFILE_NAME']},
+              'stripSwiftSymbols': True,
+              'manageAppVersionAndBuildNumber': False,
+          }
+          with open('ios/ExportOptions.plist', 'wb') as f:
+              plistlib.dump(settings, f)
+          PY
+          flutter build ipa --release --build-name=1.0.0 --build-number="$build_number" --export-options-plist=ios/ExportOptions.plist --verbose 2>&1 | tee ios-signed-build.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: phonestock-ios-signed-ipa-${{ github.run_number }}
+          path: |
+            build/ios/ipa/*.ipa
+            ios-dependency-resolution.log
+            ios-signed-build.log
+          if-no-files-found: warn
+          retention-days: 30
