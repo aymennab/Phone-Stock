@@ -4,7 +4,7 @@ The iOS project uses bundle identifier `com.phonestock.phonestock`, display name
 
 ## Unsigned validation in GitHub Actions
 
-The `PhoneStock mobile builds` workflow pins Flutter 3.50.3 and runs on code pushes, pull requests, or manual dispatch. The `ios-unsigned` job uses GitHub's `macos-15-intel` hosted runner, records the Xcode version, resolves packages through SPM for this checkout (or installs CocoaPods if an `ios/Podfile` is added), validates the bundle ID and iOS 15.0 deployment target, and builds an unsigned device `.app`. Download `phonestock-ios-unsigned-validation-<run number>` from that workflow run. It validates compilation only; an unsigned `.app` is not installable on a physical iPhone. Dependency and build logs are included.
+The `PhoneStock mobile builds` workflow pins Flutter 3.50.3 and runs on code pushes, pull requests, or manual dispatch. The `ios-unsigned` job uses GitHub's `macos-26-intel` hosted runner because the locked `connectivity_plus` 7.3.2 dependency requires Xcode 26.1.1 or later; Intel is retained to avoid the prior arm64 runner capacity issue. The job records the Xcode version, resolves packages through SPM for this checkout (or installs CocoaPods if an `ios/Podfile` is added), validates the bundle ID and iOS 15.0 deployment target, and builds an unsigned device `.app`. Download `phonestock-ios-unsigned-validation-<run number>` from that workflow run. It validates compilation only; an unsigned `.app` is not installable on a physical iPhone. Dependency and build logs are included.
 
 ## Signed App Store IPA
 
