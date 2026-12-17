@@ -15,7 +15,7 @@ Updated 17 December 2026. This report separates this session's commands from ear
 - A separate Python 3.11 backend test workflow is configured with dependency caching and test-result/log artifacts; it also has not run remotely.
 - Python AST parsing and backup config-bundle checks — passed. The generated 16-file in-memory server config bundle excluded the live `.env`.
 - Windows distribution archive — ZIP CRC and required install/start/check/stop/backup/restore files verified; no live `.env` included. SHA-256: `95f86b9b15a6ee3240ce7aac728afea5b0db18d7261e09530401854b281ad902`.
-- Full-project source archive — 203 source/config files, CRC and required Flutter/backend/CI files verified; build caches, local database files, secrets, and release binaries excluded. Its SHA-256 is in the adjacent sidecar.
+- Full-project source archive — 176 tracked source/config files, CRC and required Flutter/backend/CI files verified; build caches, local databases, local Supabase state, MCP config, secrets, and release binaries excluded. Its SHA-256 is in the adjacent sidecar.
 - VS Code Dart diagnostics for changed Flutter files — no errors reported. Flutter analyzer and tests above provide the stronger validation.
 
 ## Android build attempt
@@ -30,7 +30,7 @@ An unsigned iOS build was attempted with `flutter build ios --release --no-codes
 
 ## Not run / not verified
 
-- GitHub account/repository identity, branch, recent commits, workflow dispatch, or artifact download. The supplied `.git` directory is empty, the remote is absent, `gh` is not installed, and no GitHub auth variables/integration are available. To continue through the official GitHub connection, grant only repository Metadata: read, Contents: read/write, Workflows: read/write, and Actions: read/write. No password, token, certificate, or key should be sent in chat.
+- The authenticated browser identifies the owner as `aymennab` and the existing public repository as `aymennab/Phone-Stock`. Its `main` branch contained only the initial README commit. A clean local branch, `copilot/phone-stock-ci`, is prepared with the project and CI workflows, based on `origin/main`; private data and local artifacts were excluded. The push attempt failed because this environment has no Git credential provider (`could not read Username for https://github.com`), so the branch is not yet on GitHub and Actions have not run. Connect GitHub Git operations through the official VS Code/GitHub authorization flow; do not send a password, token, certificate, or key in chat.
 - CI Android outputs and macOS iOS outputs. The workflows are configured but have not run remotely.
 
 - PostgreSQL 17 migrations, row locks, and concurrency. The local `docker` command is a Podman compatibility shim, not Windows Docker Desktop.
