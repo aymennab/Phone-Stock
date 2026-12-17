@@ -204,7 +204,8 @@ jobs:
   ios-unsigned:
     name: iOS unsigned validation (macOS)
     needs: flutter-checks
-    runs-on: macos-latest
+    # Use Intel macOS to avoid the arm64 hosted-runner capacity issue seen in CI.
+    runs-on: macos-15-intel
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
